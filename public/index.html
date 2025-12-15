@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>NEON TAG</title>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        /* --- STYLE GÉNÉRAL --- */
+        body { margin: 0; background: #050505; color: white; font-family: 'Orbitron', sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; background-image: radial-gradient(circle, #1a1a1a 1px, transparent 1px); background-size: 30px 30px; }
+
+        /* --- MENUS --- */
+        .screen { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; }
+
+        #menu-start, #menu-waiting {
+            background: rgba(0, 0, 0, 0.95); padding: 40px; border: 2px solid #00ffcc;
+            box-shadow: 0 0 20px #00ffcc; border-radius: 10px; z-index: 100; min-width: 300px;
+        }
+
+        .hidden { display: none !important; }
+
+        input { padding: 10px; font-family: 'Orbitron'; background: #222; border: 1px solid #555; color: white; margin-bottom: 15px; width: 200px; text-align: center; font-size: 16px; }
+
+        button { padding: 10px 20px; font-family: 'Orbitron'; cursor: pointer; border: none; font-weight: bold; margin: 5px; background: #333; color: white; transition: 0.2s; }
+        button:hover { background: #555; transform: scale(1.05); }
+        .btn-main { background: #00ffcc; color: black; box-shadow: 0 0 10px #00ffcc; }
+
+        /* --- JEU --- */
+        #game-container { display: none; }
+        canvas { border: 4px solid #333; background: #000; box-shadow: 0 0 50px rgba(0, 255, 204, 0.1); }
+        #ui-overlay { position: absolute; top: 10px; width: 100%; display: flex; justify-content: space-between; padding: 0 20px; box-sizing: border-box; pointer-events: none; }
+
+        /* NOUVEAU KILL FEED (Liste verticale) */
+        #kill-feed-container {
+            position: absolute; top: 100px; left: 50%; transform: translateX(-50%);
+            width: 400px; pointer-events: none; display: flex; flex-direction: column; align-items: center;
+        }
+        .kill-msg {
+            background: rgba(255, 0, 0, 0.2); color: #ff5555; padding: 5px 15px;
+            margin-bottom: 5px; border-radius: 5px; text-shadow: 0 0 5px red;
+            animation: fadeout 3s forwards; /* Animation disparition */
+        }
+        @keyframes fadeout {
+            0% { opacity: 1; transform: translateY(0); }
+            80% { opacity: 1; transform: translateY(0); }
+            100% { opacity: 0; transform: translateY(-20px); }
+        }
+
+        /* PAUSE */
+        #pause-menu { display: none; background: rgba(0,0,0,0.9); border: 1px solid white; padding: 20px; position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: 200; text-align: center; }
+        .key-row { display: flex; justify-content: space-between; width: 200px; margin: 5px auto; }
+    </style>
+</head>
+<body>
+
+<div id="menu-start" class="screen">
+    <h1 style="color: #00ffcc; text-shadow: 0 0 20px #00ffcc; margin-top: 0;">NEON TAG</h1>
+    <input type="text" id="input-pseudo" placeholder="Ton Pseudo" maxlength="10"><br>
+    <button class="btn-main" onclick="createGame()">CRÉER UNE PARTIE</button>
+    <div style="margin: 10px; color: #777;">- OU -</div>
+    <input type="text" id="input-code" placeholder="CODE XXXX">
+    <button onclick="joinGame()">REJOINDRE</button>
+</div>
+
+<div id="menu-waiting" class="screen hidden">
+    <h2 style="color: yellow;">EN ATTENTE DU JOUEUR 2...</h2>
+    <p>Donne ce code à ton ami :</p>
+    <div id="display-code-big" style="font-size: 40px; font-weight: bold; color: #00ffcc; margin: 20px 0; letter-spacing: 5px;">????</div>
+    <div>Chargement...</div>
+</div>
+
+<div id="game-container">
+    <div id="ui-overlay">
+        <div style="color:#888;">CODE: <span id="display-code-small" style="color:white;"></span></div>
+        <div id="score-display">En attente...</div>
+    </div>
+
+    <div id="kill-feed-container"></div>
+
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+    <div id="pause-menu">
+        <h2 style="color: #00ffcc;">PAUSE</h2>
+        <div style="margin-bottom:10px;">Couleur: <input type="color" id="color-picker" value="#00ffcc" onchange="changeColor(this.value)"></div>
+        <div id="keys-config"></div>
+        <br>
+        <button class="btn-main" onclick="togglePause()">REPRENDRE</button>
+        <button onclick="window.location.reload()">QUITTER</button>
+    </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+    const socket = io();
+
+    let myRoomCode = null;
+    let myPseudo = "";
+    let isPlaying = false;
+    let isPaused = false;
+    let myColor = "#00ffcc";
+    let keysPressed = {};
+    let keyBindings = { 'Haut': 'KeyW', 'Bas': 'KeyS', 'Gauche': 'KeyA', 'Droite': 'KeyD', 'Courir': 'ShiftLeft' };
+
+    // --- MENU ---
+    function createGame() {
+        myPseudo = document.getElementById('input-pseudo').value || "Joueur 1";
+        socket.emit('createGame', myPseudo);
+    }
+    function joinGame() {
+        myPseudo = document.getElementById('input-pseudo').value || "Joueur 2";
+        const codeInput = document.getElementById('input-code').value.toUpperCase();
+        if(!codeInput) return alert("Code manquant !");
+        socket.emit('joinGame', { code: codeInput, pseudo: myPseudo });
+    }
+
+    socket.on('gameCreated', (code) => {
+        myRoomCode = code; // Joueur 1 enregistre le code
+        document.getElementById('menu-start').classList.add('hidden');
+        document.getElementById('menu-waiting').classList.remove('hidden');
+        document.getElementById('display-code-big').innerText = code;
+    });
+
+    // C'est ça qui manquait ! Le Joueur 2 reçoit la confirmation et enregistre le code
+    socket.on('joinSuccess', (code) => {
+        myRoomCode = code; // Joueur 2 enregistre le code
+    });
+
+    socket.on('errorMsg', (msg) => alert(msg));
+
+    // --- DÉBUT PARTIE ---
+    socket.on('gameStarted', () => {
+        // Cacher les menus
+        document.getElementById('menu-start').classList.add('hidden');
+        document.getElementById('menu-waiting').classList.add('hidden');
+
+        // Afficher jeu
+        document.getElementById('game-container').style.display = 'block';
+        document.getElementById('display-code-small').innerText = myRoomCode;
+
+        // Focus Jeu (Important pour les contrôles)
+        document.getElementById('input-code').blur();
+        window.focus();
+
+        isPlaying = true;
+        generateKeyMenu();
+    });
+
+    // --- GAMEPLAY ---
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const killFeedContainer = document.getElementById('kill-feed-container');
+
+    let me = { x: 0, y: 0 };
+    let otherPlayers = {};
+    let serverBullets = [];
+    let amIVisible = false;
+    let visibilityTimer = 0;
+
+    window.addEventListener('keydown', e => {
+        keysPressed[e.code] = true;
+        if(e.code === 'Escape' && isPlaying) togglePause();
+    });
+    window.addEventListener('keyup', e => keysPressed[e.code] = false);
+    window.addEventListener('mousedown', shoot);
+
+    function update() {
+        if(!isPlaying || isPaused) return;
+
+        let speed = (keysPressed[keyBindings['Courir']]) ? 6 : 2;
+        let isRunning = (speed === 6);
+        let up = keysPressed[keyBindings['Haut']] || keysPressed['ArrowUp'];
+        let down = keysPressed[keyBindings['Bas']] || keysPressed['ArrowDown'];
+        let left = keysPressed[keyBindings['Gauche']] || keysPressed['ArrowLeft'];
+        let right = keysPressed[keyBindings['Droite']] || keysPressed['ArrowRight'];
+
+        if (up) me.y -= speed;
+        if (down) me.y += speed;
+        if (left) me.x -= speed;
+        if (right) me.x += speed;
+
+        me.x = Math.max(0, Math.min(800, me.x));
+        me.y = Math.max(0, Math.min(600, me.y));
+
+        if (visibilityTimer > 0) {
+            amIVisible = true;
+            visibilityTimer--;
+        } else {
+            amIVisible = isRunning;
+        }
+
+        // Important: On vérifie que myRoomCode existe bien
+        if(myRoomCode) {
+            socket.emit('playerInput', { roomCode: myRoomCode, data: { x: me.x, y: me.y, isVisible: amIVisible } });
+        }
+    }
+
+    function shoot(e) {
+        if(!isPlaying || isPaused || !myRoomCode) return;
+        visibilityTimer = 30;
+        const rect = canvas.getBoundingClientRect();
+        let angle = Math.atan2((e.clientY - rect.top) - me.y, (e.clientX - rect.left) - me.x);
+        socket.emit('shoot', { roomCode: myRoomCode, angle: angle });
+    }
+
+    // --- RÉCEPTION ---
+    socket.on('initPosition', (pos) => {
+        me.x = pos.x; me.y = pos.y;
+        socket.emit('updateColor', { roomCode: myRoomCode, color: myColor });
+    });
+    socket.on('forcedRespawn', (pos) => { me.x = pos.x; me.y = pos.y; });
+    socket.on('state', (data) => {
+        otherPlayers = data.players;
+        serverBullets = data.bullets;
+        draw();
+        updateScoreboard();
+    });
+
+    // Kill Feed Amélioré
+    socket.on('killFeed', (msg) => {
+        const div = document.createElement('div');
+        div.className = 'kill-msg';
+        div.innerText = msg;
+        killFeedContainer.appendChild(div);
+
+        // On supprime l'élément après 3 secondes
+        setTimeout(() => {
+            div.remove();
+        }, 3000);
+    });
+
+    // --- RENDERING ---
+    function updateScoreboard() {
+        let text = "";
+        for(let id in otherPlayers) {
+            let p = otherPlayers[id];
+            text += `${p.pseudo}: ${p.kills} | `;
+        }
+        document.getElementById('score-display').innerText = text;
+    }
+
+    function draw() {
+        ctx.fillStyle = 'black';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        for (let id in otherPlayers) {
+            let p = otherPlayers[id];
+            let c = p.color || '#fff';
+
+            if (id === socket.id) {
+                let visibleStyle = amIVisible ? c : '#222';
+                if(amIVisible) { ctx.shadowBlur = 20; ctx.shadowColor = c; }
+                ctx.fillStyle = visibleStyle;
+                ctx.fillRect(p.x - 10, p.y - 10, 20, 20);
+                ctx.shadowBlur = 0;
+            }
+            else if (p.isVisible) {
+                ctx.shadowBlur = 20; ctx.shadowColor = c;
+                ctx.fillStyle = c;
+                ctx.fillRect(p.x - 10, p.y - 10, 20, 20);
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        ctx.fillStyle = '#ffff00';
+        for (let b of serverBullets) {
+            ctx.beginPath(); ctx.arc(b.x, b.y, 4, 0, Math.PI * 2); ctx.fill();
+        }
+        update();
+    }
+
+    function togglePause() {
+        isPaused = !isPaused;
+        document.getElementById('pause-menu').style.display = isPaused ? 'block' : 'none';
+    }
+    function changeColor(c) {
+        myColor = c;
+        socket.emit('updateColor', { roomCode: myRoomCode, color: c });
+    }
+    function generateKeyMenu() {
+        const div = document.getElementById('keys-config');
+        div.innerHTML = "";
+        for(let action in keyBindings) {
+            div.innerHTML += `<div class="key-row"><span>${action}</span><button onclick="remap('${action}', this)">${keyBindings[action]}</button></div>`;
+        }
+    }
+    function remap(action, btn) {
+        btn.innerText = "...";
+        window.addEventListener('keydown', function handler(e) {
+            keyBindings[action] = e.code;
+            generateKeyMenu();
+            window.removeEventListener('keydown', handler);
+        }, { once: true });
+    }
+</script>
+</body>
+</html>
